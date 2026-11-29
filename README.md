@@ -171,7 +171,8 @@ variable to copy its subtree.
 `json::try_parse(text)` returns an empty optional on invalid input.
 `json::parse(text, ec)` reports the error code, and the throwing overload reports
 a zero-based byte offset in `iguana::json_parse_error`. Parsing validates UTF-8,
-checks for duplicate keys and limits nesting to 512 containers.
+checks for duplicate keys and limits nesting to 512 containers. Edits that
+would exceed the nesting limit throw `std::length_error`.
 
 Use `iguana::json_parser` to reuse buffers when parsing multiple documents.
 Each call returns a read-only `json_view` valid until the next parse attempt or
@@ -199,8 +200,10 @@ arguments. For the external comparisons, configure `IGUANA_DOM_NLOHMANN_DIR`
 with nlohmann/json's `single_include` directory, `IGUANA_DOM_SIMDJSON_DIR` with
 simdjson's `singleheader` directory, and `IGUANA_DOM_YYJSON_DIR` with yyjson's
 `src` directory. The benchmark reports median parse throughput across five rounds.
-It measures iguana and simdjson with fresh and reused parsers, and yyjson with its
-default allocator and a preallocated memory pool.
+Fresh runs time construction and destruction for each parse. Reused iguana and
+simdjson parsers keep their buffers between iterations. Both yyjson modes time
+document allocation and release. The pool mode uses a preallocated buffer.
+The benchmark accepts files up to 32 MiB and yyjson pools up to 512 MiB.
 
 ### Serialization of xml
 

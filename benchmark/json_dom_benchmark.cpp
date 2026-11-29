@@ -3,7 +3,6 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -25,6 +24,9 @@ volatile size_t result_size;
 template <typename Parse>
 void measure(const char* name, size_t bytes, Parse parse) {
   using clock = std::chrono::steady_clock;
+  if (bytes == 0) {
+    throw std::invalid_argument("cannot benchmark empty input");
+  }
   const auto iterations = std::clamp<size_t>(16 * 1024 * 1024 / bytes, 8, 5000);
   std::vector<double> timings;
   result_size = parse();
@@ -39,30 +41,44 @@ void measure(const char* name, size_t bytes, Parse parse) {
     timings.push_back(bytes * iterations / (elapsed.count() * 1e6));
   }
   std::sort(timings.begin(), timings.end());
-  std::cout << std::left << std::setw(18) << name << " " << std::right
+  std::cout << std::left << std::setw(24) << name << " " << std::right
             << std::fixed << std::setprecision(1) << std::setw(8) << timings[2]
             << " MB/s\n";
 }
 
 void compare(const std::string& filename) {
-  std::ifstream file(filename, std::ios::binary);
+  constexpr std::streamoff max_input_bytes = 32 * 1024 * 1024;
+  std::ifstream file(filename, std::ios::binary | std::ios::ate);
   if (!file) {
     throw std::runtime_error("cannot open " + filename);
   }
-  std::string input((std::istreambuf_iterator<char>(file)), {});
-  if (input.empty()) {
+  const std::streamoff size = file.tellg();
+  if (size < 0) {
+    throw std::runtime_error("cannot determine input size for " + filename);
+  }
+  if (size == 0) {
     throw std::runtime_error("empty input " + filename);
   }
+  if (size > max_input_bytes) {
+    throw std::runtime_error("input exceeds the 32 MiB limit: " + filename);
+  }
+  std::string input(static_cast<size_t>(size), '\0');
+  if (!file.seekg(0).read(input.data(), size)) {
+    throw std::runtime_error("cannot read " + filename);
+  }
 
-  std::cout << filename << " (" << input.size() << " bytes)\n";
-  measure("iguana json", input.size(), [&] {
+  std::cout << filename << " (" << input.size() << " bytes)\n"
+            << "Timings include per-parse allocation and cleanup.\n";
+  measure("iguana json (fresh)", input.size(), [&] {
     return iguana::json::parse(input).size();
   });
-  iguana::json_parser iguana_parser;
-  measure("iguana reused", input.size(), [&] {
-    return iguana_parser.parse(input).size();
-  });
-  measure("iguana jvalue", input.size(), [&] {
+  {
+    iguana::json_parser parser;
+    measure("iguana json (reused)", input.size(), [&] {
+      return parser.parse(input).size();
+    });
+  }
+  measure("iguana jvalue (fresh)", input.size(), [&] {
     iguana::jvalue value;
     iguana::parse(value, input);
     if (auto array = std::get_if<iguana::jarray>(&value.base())) {
@@ -75,11 +91,9 @@ void compare(const std::string& filename) {
   });
 
 #ifdef IGUANA_DOM_BENCHMARK_REFERENCES
-  measure("nlohmann/json", input.size(), [&] {
+  measure("nlohmann/json (fresh)", input.size(), [&] {
     return nlohmann::json::parse(input).size();
   });
-  simdjson::padded_string padded(input);
-  simdjson::dom::parser parser;
   auto simd_size = [](simdjson::dom::element value) {
     if (value.is_array()) {
       return value.get_array().value().size();
@@ -89,14 +103,18 @@ void compare(const std::string& filename) {
     }
     return size_t{1};
   };
-  measure("simdjson fresh", input.size(), [&] {
-    simdjson::dom::parser fresh;
-    return simd_size(fresh.parse(padded).value());
-  });
-  measure("simdjson reused", input.size(), [&] {
-    return simd_size(parser.parse(padded).value());
-  });
-  auto parse_yyjson = [&](const yyjson_alc* allocator) {
+  {
+    simdjson::padded_string padded(input);
+    measure("simdjson (fresh)", input.size(), [&] {
+      simdjson::dom::parser parser;
+      return simd_size(parser.parse(padded).value());
+    });
+    simdjson::dom::parser parser;
+    measure("simdjson (reused)", input.size(), [&] {
+      return simd_size(parser.parse(padded).value());
+    });
+  }
+  auto parse_yyjson = [&](yyjson_alc* allocator) {
     auto* document =
         yyjson_read_opts(input.data(), input.size(), 0, allocator, nullptr);
     if (!document) {
@@ -109,16 +127,25 @@ void compare(const std::string& filename) {
     yyjson_doc_free(document);
     return size;
   };
-  measure("yyjson", input.size(), [&] {
+  measure("yyjson (default)", input.size(), [&] {
     return parse_yyjson(nullptr);
   });
+  constexpr size_t max_pool_bytes = 512 * 1024 * 1024;
   const auto pool_size = yyjson_read_max_memory_usage(input.size(), 0);
+  if (pool_size == 0) {
+    throw std::runtime_error("cannot determine yyjson pool size for " +
+                             filename);
+  }
+  if (pool_size > max_pool_bytes) {
+    throw std::runtime_error("yyjson pool exceeds the 512 MiB limit: " +
+                             filename);
+  }
   std::unique_ptr<char[]> pool_buffer(new char[pool_size]);
   yyjson_alc pool;
   if (!yyjson_alc_pool_init(&pool, pool_buffer.get(), pool_size)) {
     throw std::runtime_error("cannot initialize yyjson memory pool");
   }
-  measure("yyjson pool", input.size(), [&] {
+  measure("yyjson (pool)", input.size(), [&] {
     return parse_yyjson(&pool);
   });
 #endif

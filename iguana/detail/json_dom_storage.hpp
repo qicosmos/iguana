@@ -118,6 +118,12 @@ inline constexpr json_index no_json_index =
     std::numeric_limits<json_index>::max();
 inline constexpr unsigned json_max_depth = 512;
 
+inline void check_json_container_depth(size_t depth) {
+  if (depth >= json_max_depth) {
+    throw std::length_error("JSON nesting exceeds 512 containers");
+  }
+}
+
 inline json_index dom_index(size_t n) {
   if (n >= no_json_index) {
     throw std::length_error("JSON exceeds the DOM capacity");
@@ -324,14 +330,16 @@ struct json_storage {
     if (node.kind != json_kind::array && node.kind != json_kind::object) {
       return node;
     }
-    if (depth == json_max_depth) {
-      throw std::length_error("JSON nesting exceeds 512 containers");
-    }
+    check_json_container_depth(depth);
     const auto original = node;
     if (node.dense_array()) {
-      node.set_children(dom_index(nodes.size()), no_json_index);
+      // Keep the direct children contiguous as recursion appends descendants.
+      const auto offset = dom_index(nodes.size());
+      nodes.resize(dom_index(size_t(offset) + node.size));
+      node.set_children(offset, no_json_index);
       for (json_index i = 0; i < node.size; ++i) {
-        add(clone(source, original.offset() + i, depth + 1));
+        auto child = clone(source, original.offset() + i, depth + 1);
+        nodes[offset + i] = child;
       }
       return node;
     }

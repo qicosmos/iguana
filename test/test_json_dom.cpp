@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <functional>
 #include <sstream>
 
 #include "doctest.h"
@@ -17,8 +18,9 @@ TEST_CASE("DOM parser reuses buffers across documents and parse errors") {
   CHECK(saved["name"] == "Ada");
 
   std::error_code ec;
-  parser.parse(R"({"name":[1,{"roles":"old"},)", ec);
-  CHECK(ec);
+  auto failed = parser.parse(R"({"name":[1,{"roles":"old"},)", ec);
+  CHECK(ec == iguana::make_error_code(iguana::json_errc::unexpected_end));
+  CHECK(failed.is_null());
   CHECK_FALSE(parser.try_parse(R"({"name":1,"name":2})"));
   auto recovered = parser.parse(R"({"name":{"roles":"new"}})", ec);
   CHECK_FALSE(ec);
@@ -106,6 +108,10 @@ TEST_CASE("DOM converts containers and accepts list assignments") {
   CHECK(array[0] == 10);
   std::vector<int> owned = iguana::json::parse("[5,6]");
   CHECK(owned == std::vector<int>{5, 6});
+
+  iguana::json created;
+  created["values"] = std::vector<int>{3, 4};
+  CHECK(created.dump() == R"({"values":[3,4]})");
 }
 
 TEST_CASE("DOM creates missing members on writes") {
@@ -338,6 +344,65 @@ TEST_CASE("DOM construction and arena mutation") {
                                       R"(,"k41":0})"));
 }
 
+TEST_CASE("DOM copies dense arrays with edited children") {
+  auto doc = iguana::json::parse("[[],null,7]");
+  doc[0].push_back(4);
+  doc[1] = iguana::json::object({{"k", 6}});
+  constexpr auto expected = R"([[4],{"k":6},7])";
+
+  auto copy = doc;
+  CHECK(copy.dump() == expected);
+  doc.compact();
+  CHECK(doc.dump() == expected);
+  doc.push_back(doc);
+  CHECK(doc[3].dump() == expected);
+}
+
+TEST_CASE("DOM edits enforce the nesting limit at the destination") {
+  const std::string opening(512, '[');
+  const std::string closing(512, ']');
+  auto deep = iguana::json::parse(opening + "null" + closing);
+
+  auto array = iguana::json::array();
+  CHECK_THROWS_AS(array.push_back(deep), std::length_error);
+  CHECK(array.empty());
+  auto object = iguana::json::object();
+  CHECK_THROWS_AS(object["deep"] = deep, std::length_error);
+  CHECK(object.empty());
+
+  auto parent = deep.find(0);
+  REQUIRE(parent.has_value());
+  for (unsigned level = 1; level < 511; ++level) {
+    parent.emplace(parent->at(0));
+  }
+  auto leaf = *parent->elements().begin();
+  CHECK_THROWS_AS(leaf.push_back(1), std::length_error);
+  CHECK_THROWS_AS(leaf = std::vector<int>{}, std::length_error);
+  CHECK_THROWS_AS(leaf = iguana::json::object(), std::length_error);
+  auto missing = leaf["a"]["b"];
+  CHECK(missing.is_missing());
+  CHECK_THROWS_AS(missing = 7, std::length_error);
+  REQUIRE(leaf.is_null());
+  leaf = 7;
+  CHECK(deep.dump() == opening + "7" + closing);
+
+  auto subtree = std::move(deep).at(0);
+  array.push_back(subtree);
+  CHECK(array.dump() == opening + "7" + closing);
+}
+
+TEST_CASE("Legacy DOM parsing accepts wrapped output references") {
+  iguana::jvalue value;
+  auto output = std::ref(value);
+  iguana::parse(output, std::string("true"));
+  CHECK(value.get<bool>());
+
+  std::error_code ec;
+  iguana::parse(output, std::string_view("false"), ec);
+  CHECK_FALSE(ec);
+  CHECK_FALSE(value.get<bool>());
+}
+
 TEST_CASE("DOM preserves integers and validates syntax") {
   auto numbers = iguana::parse(
       "[-9223372036854775808,9223372036854775807,18446744073709551615,1.0,1e-"
@@ -383,9 +448,11 @@ TEST_CASE("DOM preserves integers and validates syntax") {
 
   auto duplicates = R"({"a":1,"\u0061":2})";
   std::error_code ec;
+  auto first = numbers.at(0);
   iguana::parse(numbers, duplicates, ec);
   CHECK(ec == iguana::make_error_code(iguana::json_errc::duplicate_key));
   CHECK(numbers.size() == 5);
+  CHECK(first.get<int64_t>() == std::numeric_limits<int64_t>::min());
   iguana::parse(numbers, "[ ]", ec);
   CHECK_FALSE(ec);
   CHECK(numbers.empty());

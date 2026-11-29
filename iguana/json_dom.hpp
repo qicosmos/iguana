@@ -206,9 +206,7 @@ inline void write_json_node(std::string& out, const json_storage& storage,
       break;
   }
 
-  if (depth == json_max_depth) {
-    throw std::length_error("JSON nesting exceeds 512 containers");
-  }
+  check_json_container_depth(depth);
   const bool object = node.kind == json_kind::object;
   out.push_back(object ? '{' : '[');
   for (json_index i = 0; i < node.size; ++i) {
@@ -289,7 +287,7 @@ class json_view {
     if (found == detail::no_json_index) {
       return std::nullopt;
     }
-    return json_view(*storage_, found);
+    return json_view(*storage_, found, depth_ + 1);
   }
 
   std::optional<json_view> find(size_t index) const {
@@ -299,7 +297,8 @@ class json_view {
     }
     return json_view(
         *storage_,
-        storage_->child(array, static_cast<detail::json_index>(index)).value);
+        storage_->child(array, static_cast<detail::json_index>(index)).value,
+        depth_ + 1);
   }
   bool contains(std::string_view key) const { return find(key).has_value(); }
   bool contains(size_t index) const { return find(index).has_value(); }
@@ -311,7 +310,7 @@ class json_view {
     }
     auto found = storage_->find(index, key);
     if (found != detail::no_json_index) {
-      return json_view(*storage_, found);
+      return json_view(*storage_, found, depth_ + 1);
     }
     throw std::out_of_range("JSON object key not found: " + std::string(key));
   }
@@ -325,7 +324,8 @@ class json_view {
     }
     return json_view(
         *storage_,
-        storage_->child(array, static_cast<detail::json_index>(index)).value);
+        storage_->child(array, static_cast<detail::json_index>(index)).value,
+        depth_ + 1);
   }
   json_view operator[](std::string_view key) const { return at(key); }
   template <typename Char, detail::json_char_key<Char> = 0>
@@ -474,8 +474,12 @@ class json_view {
 
  protected:
   json_view(const detail::json_storage& storage, detail::json_index index,
+            unsigned depth = 0,
             std::shared_ptr<const detail::json_member_path> path = {})
-      : storage_(&storage), index_(index), path_(std::move(path)) {}
+      : storage_(&storage),
+        index_(index),
+        depth_(depth),
+        path_(std::move(path)) {}
 
   detail::json_index read_index() const noexcept {
     return path_ ? path_->find(*storage_, index_) : index_;
@@ -497,6 +501,7 @@ class json_view {
 
   const detail::json_storage* storage_;
   detail::json_index index_;
+  unsigned depth_ = 0;
   std::shared_ptr<const detail::json_member_path> path_;
 
   friend class json;
@@ -522,7 +527,7 @@ class json_ref : public json_view {
     if (storage_ == value.storage_ && read_index() == source) {
       return *this;
     }
-    mutable_node() = storage().clone(*value.storage_, source);
+    mutable_node() = storage().clone(*value.storage_, source, depth_);
     return *this;
   }
   json_ref& operator=(std::nullptr_t) {
@@ -571,10 +576,11 @@ class json_ref : public json_view {
   }
   template <typename T, std::enable_if_t<detail::json_container_v<T>, int> = 0>
   json_ref& operator=(const T& value) {
+    detail::check_json_container_depth(depth_);
     constexpr auto type =
         detail::json_container<T>::is_array ? kind::array : kind::object;
     auto staging = storage().add({0, 0, type});
-    json_ref output(storage(), staging);
+    json_ref output(storage(), staging, depth_);
     if constexpr (detail::json_container<T>::is_array) {
       for (const auto& element : value) {
         output.push_back(element);
@@ -585,7 +591,9 @@ class json_ref : public json_view {
         output.insert_member(entry.first) = entry.second;
       }
     }
-    mutable_node() = storage().nodes[staging];
+    // Inserting a missing member can reallocate the node buffer.
+    const auto staged_node = storage().nodes[staging];
+    mutable_node() = staged_node;
     return *this;
   }
 
@@ -597,22 +605,22 @@ class json_ref : public json_view {
 
   std::optional<json_ref> find(std::string_view key) {
     if (auto found = json_view::find(key)) {
-      return json_ref(storage(), found->index_);
+      return json_ref(storage(), found->index_, found->depth_);
     }
     return std::nullopt;
   }
   std::optional<json_ref> find(size_t index) {
     if (auto found = json_view::find(index)) {
-      return json_ref(storage(), found->index_);
+      return json_ref(storage(), found->index_, found->depth_);
     }
     return std::nullopt;
   }
 
   json_ref at(std::string_view key) {
-    return json_ref(storage(), json_view::at(key).index_);
+    return json_ref(storage(), json_view::at(key).index_, depth_ + 1);
   }
   json_ref at(size_t index) {
-    return json_ref(storage(), json_view::at(index).index_);
+    return json_ref(storage(), json_view::at(index).index_, depth_ + 1);
   }
   json_ref operator[](std::string_view key) {
     auto index = read_index();
@@ -623,19 +631,19 @@ class json_ref : public json_view {
       }
       auto found = storage().find(index, key);
       if (found != detail::no_json_index) {
-        return json_ref(storage(), found);
+        return json_ref(storage(), found, depth_ + 1);
       }
     }
-    auto depth = index == detail::no_json_index ? path_->depth + 1 : 1;
-    if (depth > detail::json_max_depth) {
+    auto path_depth = index == detail::no_json_index ? path_->depth + 1 : 1;
+    if (path_depth > detail::json_max_depth) {
       throw std::length_error("JSON nesting exceeds 512 containers");
     }
     auto path = std::make_shared<const detail::json_member_path>(
         detail::json_member_path{
             index == detail::no_json_index ? path_ : nullptr, std::string(key),
-            depth});
+            path_depth});
     return json_ref(storage(), index == detail::no_json_index ? index_ : index,
-                    std::move(path));
+                    depth_ + 1, std::move(path));
   }
   template <typename Char, detail::json_char_key<Char> = 0>
   json_ref operator[](Char* key) {
@@ -648,8 +656,9 @@ class json_ref : public json_view {
     if (!is_missing() && !is_null() && !is_array()) {
       throw std::invalid_argument("JSON value is not an array");
     }
+    detail::check_json_container_depth(depth_);
     auto index = storage().add();
-    json_ref element(storage(), index);
+    json_ref element(storage(), index, depth_ + 1);
     element = std::forward<T>(value);
     auto parent = write_index();
     auto& array = storage().nodes[parent];
@@ -691,14 +700,16 @@ class json_ref : public json_view {
 
  private:
   json_ref(detail::json_storage& storage, detail::json_index index,
+           unsigned depth = 0,
            std::shared_ptr<const detail::json_member_path> path = {})
-      : json_view(storage, index, std::move(path)) {}
+      : json_view(storage, index, depth, std::move(path)) {}
 
   detail::json_storage& storage() noexcept {
     return const_cast<detail::json_storage&>(*storage_);
   }
   detail::json_index write_index() {
     if (path_) {
+      detail::check_json_container_depth(depth_ - 1);
       index_ = path_->insert(storage(), index_);
       path_.reset();
     }
@@ -709,7 +720,7 @@ class json_ref : public json_view {
 
   // Used by builders that already know this handle refers to an object.
   json_ref insert_member(std::string_view key) {
-    return json_ref(storage(), storage().insert(index_, key));
+    return json_ref(storage(), storage().insert(index_, key), depth_ + 1);
   }
 
   friend class json;
@@ -779,13 +790,14 @@ class json_range {
     reference operator*() const {
       auto child = storage_->child(node_, position_);
       if constexpr (Direct) {
-        return {ref_type(*storage_, child.value), child.key};
+        return {ref_type(*storage_, child.value, child_depth_), child.key};
       }
       else if constexpr (Object) {
-        return {storage_->key(child), ref_type(*storage_, child.value)};
+        return {storage_->key(child),
+                ref_type(*storage_, child.value, child_depth_)};
       }
       else {
-        return ref_type(*storage_, child.value);
+        return ref_type(*storage_, child.value, child_depth_);
       }
     }
     iterator& operator++() {
@@ -805,22 +817,28 @@ class json_range {
 
    private:
     iterator(storage_type* storage, detail::json_node node,
-             detail::json_index position)
-        : storage_(storage), node_(node), position_(position) {}
+             detail::json_index position, unsigned child_depth)
+        : storage_(storage),
+          node_(node),
+          position_(position),
+          child_depth_(child_depth) {}
     storage_type* storage_ = nullptr;
     detail::json_node node_;
     detail::json_index position_ = 0;
+    unsigned child_depth_ = 0;
     friend class json_range;
   };
 
-  iterator begin() const noexcept { return {storage_, node_, 0}; }
-  iterator end() const noexcept { return {storage_, node_, node_.size}; }
+  iterator begin() const noexcept { return {storage_, node_, 0, child_depth_}; }
+  iterator end() const noexcept {
+    return {storage_, node_, node_.size, child_depth_};
+  }
   size_t size() const noexcept { return node_.size; }
   bool empty() const noexcept { return size() == 0; }
 
  private:
-  json_range(storage_type& storage, detail::json_node node)
-      : storage_(&storage), node_(node) {
+  json_range(storage_type& storage, detail::json_node node, unsigned depth)
+      : storage_(&storage), node_(node), child_depth_(depth + 1) {
     if constexpr (Direct) {
       if (node.kind != detail::json_kind::array &&
           node.kind != detail::json_kind::object) {
@@ -836,31 +854,34 @@ class json_range {
 
   storage_type* storage_;
   detail::json_node node_;
+  unsigned child_depth_;
   friend class json_ref;
   friend class json_view;
 };
 
 inline json_range<true, false> json_view::items() const {
-  return {*storage_, node()};
+  return {*storage_, node(), depth_};
 }
 inline json_range<false, false> json_view::elements() const {
-  return {*storage_, node()};
+  return {*storage_, node(), depth_};
 }
 inline auto json_view::begin() const {
-  return json_range<false, false, true>{*storage_, node()}.begin();
+  return json_range<false, false, true>{*storage_, node(), depth_}.begin();
 }
 inline auto json_view::end() const {
-  return json_range<false, false, true>{*storage_, node()}.end();
+  return json_range<false, false, true>{*storage_, node(), depth_}.end();
 }
-inline json_range<true, true> json_ref::items() { return {storage(), node()}; }
+inline json_range<true, true> json_ref::items() {
+  return {storage(), node(), depth_};
+}
 inline json_range<false, true> json_ref::elements() {
-  return {storage(), node()};
+  return {storage(), node(), depth_};
 }
 inline auto json_ref::begin() {
-  return json_range<false, true, true>{storage(), node()}.begin();
+  return json_range<false, true, true>{storage(), node(), depth_}.begin();
 }
 inline auto json_ref::end() {
-  return json_range<false, true, true>{storage(), node()}.end();
+  return json_range<false, true, true>{storage(), node(), depth_}.end();
 }
 
 // Parsing again invalidates views into the previous result.
