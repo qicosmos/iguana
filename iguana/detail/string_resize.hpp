@@ -117,15 +117,27 @@ template class vector_thief<decltype(&std::vector<char>::_Mypair),
 
 template <typename ch>
 inline void resize(std::vector<ch> &raw_vec, std::size_t sz) {
-#if defined(__GLIBCXX__) ||                                       \
-    (defined(_LIBCPP_VERSION) && defined(_LIBCPP_HAS_NO_ASAN)) || \
-    defined(_MSVC_STL_VERSION)
-  std::vector<char> &vec = *reinterpret_cast<std::vector<char> *>(&raw_vec);
+  raw_vec.resize(sz);
+}
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define IGUANA_DETAIL_VECTOR_ASAN
+#endif
+#endif
+
+inline void resize(std::vector<char> &vec, std::size_t sz) {
+  // Directly changing the end pointer bypasses container annotations.
+#if !defined(__SANITIZE_ADDRESS__) && !defined(IGUANA_DETAIL_VECTOR_ASAN) && \
+    (defined(__GLIBCXX__) ||                                                 \
+     (defined(_LIBCPP_VERSION) && defined(_LIBCPP_HAS_NO_ASAN)) ||           \
+     (defined(_MSVC_STL_VERSION) && !defined(_ANNOTATE_VECTOR)))
   vec.reserve(sz);
   vector_set_length_hacker(vec, sz);
 #else
-  raw_vec.resize(sz);
+  vec.resize(sz);
 #endif
 }
+#undef IGUANA_DETAIL_VECTOR_ASAN
 #endif
 };  // namespace iguana::detail
