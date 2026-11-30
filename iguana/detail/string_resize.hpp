@@ -120,24 +120,15 @@ inline void resize(std::vector<ch> &raw_vec, std::size_t sz) {
   raw_vec.resize(sz);
 }
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define IGUANA_DETAIL_VECTOR_ASAN
-#endif
-#endif
-
 inline void resize(std::vector<char> &vec, std::size_t sz) {
-  // Directly changing the end pointer bypasses container annotations.
-#if !defined(__SANITIZE_ADDRESS__) && !defined(IGUANA_DETAIL_VECTOR_ASAN) && \
-    (defined(__GLIBCXX__) ||                                                 \
-     (defined(_LIBCPP_VERSION) && defined(_LIBCPP_HAS_NO_ASAN)) ||           \
-     (defined(_MSVC_STL_VERSION) && !defined(_ANNOTATE_VECTOR)))
+#if defined(__GLIBCXX__) ||                                       \
+    (defined(_LIBCPP_VERSION) && defined(_LIBCPP_HAS_NO_ASAN)) || \
+    defined(_MSVC_STL_VERSION)
   vec.reserve(sz);
   vector_set_length_hacker(vec, sz);
 #else
   vec.resize(sz);
 #endif
 }
-#undef IGUANA_DETAIL_VECTOR_ASAN
 #endif
 };  // namespace iguana::detail
