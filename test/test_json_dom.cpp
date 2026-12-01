@@ -1,6 +1,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <functional>
 #include <sstream>
+#include <type_traits>
+#include <utility>
 
 #include "doctest.h"
 #include "iguana/json_dom.hpp"
@@ -241,6 +243,54 @@ TEST_CASE("DOM infers scalar conversion from the destination type") {
 
   static_assert(!std::is_convertible_v<iguana::json&&, std::string_view>);
   static_assert(!std::is_convertible_v<iguana::json_view, const char*>);
+}
+
+namespace {
+template <template <typename> class Expression, typename T, typename = void>
+constexpr bool accepts_call = false;
+
+template <template <typename> class Expression, typename T>
+constexpr bool accepts_call<Expression, T, std::void_t<Expression<T>>> = true;
+
+template <typename T>
+using get_string_view =
+    decltype(std::declval<T>().template get<std::string_view>());
+template <typename T>
+using try_get_string_view =
+    decltype(std::declval<T>().template try_get<std::string_view>("key"));
+template <typename T>
+using value_string_view =
+    decltype(std::declval<T>().value("key", std::string_view{}));
+template <typename T>
+using begin_call = decltype(std::declval<T>().begin());
+template <typename T>
+using end_call = decltype(std::declval<T>().end());
+
+using iguana::json;
+static_assert(accepts_call<get_string_view, const json&>);
+static_assert(accepts_call<try_get_string_view, const json&>);
+static_assert(accepts_call<value_string_view, const json&>);
+static_assert(accepts_call<begin_call, const json&>);
+static_assert(accepts_call<end_call, const json&>);
+static_assert(!accepts_call<get_string_view, json&&>);
+static_assert(!accepts_call<try_get_string_view, json&&>);
+static_assert(!accepts_call<value_string_view, json&&>);
+static_assert(!accepts_call<begin_call, json&&>);
+static_assert(!accepts_call<end_call, json&&>);
+}  // namespace
+
+TEST_CASE("DOM reads owning values and iterates temporary documents") {
+  constexpr auto input = R"({"name":"Ada"})";
+  CHECK(iguana::json::parse(R"("Ada")").get<std::string>() == "Ada");
+  CHECK(iguana::json::parse(input).try_get<std::string>("name") == "Ada");
+  CHECK(iguana::json::parse(input).value("name", std::string{}) == "Ada");
+  CHECK(iguana::json::parse(input).value("name", "unknown") == "Ada");
+
+  int sum = 0;
+  for (int value : iguana::json::parse("[1,2]")) {
+    sum += value;
+  }
+  CHECK(sum == 3);
 }
 
 TEST_CASE("DOM reads, updates and copies independently") {

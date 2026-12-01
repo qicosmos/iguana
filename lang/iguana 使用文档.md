@@ -94,7 +94,7 @@ iguana::json saved = first;
 auto second = parser.parse("[1,2,3]");
 ```
 
-子节点句柄引用原文档，用 `iguana::json copy = user;` 可以复制子树。文档修改可能使 `std::string_view` 失效，需要保留字符串时用 `get<std::string>()`。`compact()` 回收已删除或替换的节点占用的存储，并使原句柄失效。原有 `jvalue` 和 `parse` 重载仍可使用。
+子节点句柄引用原文档，用 `iguana::json copy = user;` 可以复制子树。请从左值文档获取字符串视图和迭代器。读取临时文档里的字符串时可以用 `get<std::string>()`。文档修改可能使借用的 `std::string_view` 失效。`compact()` 回收已删除或替换的节点占用的存储，并使原句柄失效。原有 `jvalue` 和 `parse` 重载仍可使用。
 
 # 最佳实践
 ## 零拷贝的反序列化

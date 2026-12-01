@@ -3,18 +3,16 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 #include "iguana/json_dom.hpp"
 #include "iguana/json_reader.hpp"
 
-#ifdef IGUANA_DOM_BENCHMARK_REFERENCES
-#include <simdjson.h>
-#include <yyjson.h>
-
+#ifdef IGUANA_DOM_BENCHMARK_NLOHMANN
 #include <nlohmann/json.hpp>
 #endif
 
@@ -29,7 +27,6 @@ void measure(const char* name, size_t bytes, Parse parse) {
   }
   const auto iterations = std::clamp<size_t>(16 * 1024 * 1024 / bytes, 8, 5000);
   std::vector<double> timings;
-  result_size = parse();
   for (int round = 0; round < 5; ++round) {
     size_t total = 0;
     auto start = clock::now();
@@ -46,110 +43,132 @@ void measure(const char* name, size_t bytes, Parse parse) {
             << " MB/s\n";
 }
 
-void compare(const std::string& filename) {
+template <typename Document>
+size_t root_size(const Document& document) {
+  return document.size();
+}
+
+size_t root_size(const iguana::jvalue& document) {
+  if (auto array = std::get_if<iguana::jarray>(&document.base())) {
+    return array->size();
+  }
+  if (auto object = std::get_if<iguana::jobject>(&document.base())) {
+    return object->size();
+  }
+  return 1;
+}
+
+bool matches_legacy(iguana::json_view expected, const iguana::jvalue& actual) {
+  return std::visit(
+      [&](const auto& value) {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, iguana::jarray>) {
+          return expected.is_array() && expected.size() == value.size() &&
+                 std::equal(value.begin(), value.end(),
+                            expected.elements().begin(),
+                            [](const auto& entry, iguana::json_view item) {
+                              return matches_legacy(item, entry);
+                            });
+        }
+        else if constexpr (std::is_same_v<T, iguana::jobject>) {
+          if (!expected.is_object() || expected.size() != value.size()) {
+            return false;
+          }
+          for (const auto& [key, entry] : value) {
+            auto member = expected.find(key);
+            if (!member || !matches_legacy(*member, entry)) {
+              return false;
+            }
+          }
+          return true;
+        }
+        else if constexpr (std::is_same_v<T, std::monostate>) {
+          return false;
+        }
+        else {
+          return expected == value;
+        }
+      },
+      actual.base());
+}
+
+bool compare(const std::string& filename) {
   constexpr std::streamoff max_input_bytes = 32 * 1024 * 1024;
   std::ifstream file(filename, std::ios::binary | std::ios::ate);
   if (!file) {
-    throw std::runtime_error("cannot open " + filename);
+    throw std::runtime_error("cannot open input file");
   }
   const std::streamoff size = file.tellg();
   if (size < 0) {
-    throw std::runtime_error("cannot determine input size for " + filename);
+    throw std::runtime_error("cannot determine input size");
   }
   if (size == 0) {
-    throw std::runtime_error("empty input " + filename);
+    throw std::runtime_error("empty input");
   }
   if (size > max_input_bytes) {
-    throw std::runtime_error("input exceeds the 32 MiB limit: " + filename);
+    throw std::runtime_error("input exceeds the 32 MiB limit");
   }
   std::string input(static_cast<size_t>(size), '\0');
   if (!file.seekg(0).read(input.data(), size)) {
-    throw std::runtime_error("cannot read " + filename);
+    throw std::runtime_error("cannot read input file");
   }
 
+  const auto parse_owned = [&] {
+    return iguana::json::parse(input);
+  };
+  const auto reference = parse_owned();
   std::cout << filename << " (" << input.size() << " bytes)\n"
             << "Timings include per-parse allocation and cleanup.\n";
-  measure("iguana json (fresh)", input.size(), [&] {
-    return iguana::json::parse(input).size();
-  });
+  bool passed = true;
+  auto run = [&](const char* name, auto parse, auto matches_reference) {
+    try {
+      if (!matches_reference(parse())) {
+        throw std::runtime_error("parsed JSON differs from the owning DOM");
+      }
+      measure(name, input.size(), [&] {
+        return root_size(parse());
+      });
+    } catch (const std::exception& error) {
+      std::cerr << filename << " (" << name << "): " << error.what() << '\n';
+      passed = false;
+    }
+  };
+  const auto matches_dom = [&](const auto& value) {
+    return reference == value;
+  };
+  run("iguana json (fresh)", parse_owned, matches_dom);
   {
     iguana::json_parser parser;
-    measure("iguana json (reused)", input.size(), [&] {
-      return parser.parse(input).size();
-    });
+    run(
+        "iguana json (reused)",
+        [&] {
+          return parser.parse(input);
+        },
+        matches_dom);
   }
-  measure("iguana jvalue (fresh)", input.size(), [&] {
-    iguana::jvalue value;
-    iguana::parse(value, input);
-    if (auto array = std::get_if<iguana::jarray>(&value.base())) {
-      return array->size();
-    }
-    if (auto object = std::get_if<iguana::jobject>(&value.base())) {
-      return object->size();
-    }
-    return size_t{1};
-  });
+  run(
+      "iguana jvalue (double)",
+      [&] {
+        iguana::jvalue value;
+        iguana::parse(value, input, /*parse_as_double=*/true);
+        return value;
+      },
+      [&](const auto& value) {
+        return matches_legacy(reference, value);
+      });
 
-#ifdef IGUANA_DOM_BENCHMARK_REFERENCES
-  measure("nlohmann/json (fresh)", input.size(), [&] {
-    return nlohmann::json::parse(input).size();
-  });
-  auto simd_size = [](simdjson::dom::element value) {
-    if (value.is_array()) {
-      return value.get_array().value().size();
-    }
-    if (value.is_object()) {
-      return value.get_object().value().size();
-    }
-    return size_t{1};
-  };
-  {
-    simdjson::padded_string padded(input);
-    measure("simdjson (fresh)", input.size(), [&] {
-      simdjson::dom::parser parser;
-      return simd_size(parser.parse(padded).value());
-    });
-    simdjson::dom::parser parser;
-    measure("simdjson (reused)", input.size(), [&] {
-      return simd_size(parser.parse(padded).value());
-    });
-  }
-  auto parse_yyjson = [&](yyjson_alc* allocator) {
-    auto* document =
-        yyjson_read_opts(input.data(), input.size(), 0, allocator, nullptr);
-    if (!document) {
-      throw std::runtime_error("yyjson parse error");
-    }
-    auto* root = yyjson_doc_get_root(document);
-    auto size = yyjson_is_arr(root)   ? yyjson_arr_size(root)
-                : yyjson_is_obj(root) ? yyjson_obj_size(root)
-                                      : size_t{1};
-    yyjson_doc_free(document);
-    return size;
-  };
-  measure("yyjson (default)", input.size(), [&] {
-    return parse_yyjson(nullptr);
-  });
-  constexpr size_t max_pool_bytes = 512 * 1024 * 1024;
-  const auto pool_size = yyjson_read_max_memory_usage(input.size(), 0);
-  if (pool_size == 0) {
-    throw std::runtime_error("cannot determine yyjson pool size for " +
-                             filename);
-  }
-  if (pool_size > max_pool_bytes) {
-    throw std::runtime_error("yyjson pool exceeds the 512 MiB limit: " +
-                             filename);
-  }
-  std::unique_ptr<char[]> pool_buffer(new char[pool_size]);
-  yyjson_alc pool;
-  if (!yyjson_alc_pool_init(&pool, pool_buffer.get(), pool_size)) {
-    throw std::runtime_error("cannot initialize yyjson memory pool");
-  }
-  measure("yyjson (pool)", input.size(), [&] {
-    return parse_yyjson(&pool);
-  });
+#ifdef IGUANA_DOM_BENCHMARK_NLOHMANN
+  run(
+      "nlohmann/json (fresh)",
+      [&] {
+        return nlohmann::json::parse(input);
+      },
+      [&](const auto& value) {
+        return reference == iguana::json::parse(value.dump());
+      });
 #endif
   std::cout << '\n';
+  return passed;
 }
 }  // namespace
 
@@ -158,12 +177,14 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: json_dom_benchmark FILE [FILE ...]\n";
     return 1;
   }
-  try {
-    for (int i = 1; i < argc; ++i) {
-      compare(argv[i]);
+  bool passed = true;
+  for (int i = 1; i < argc; ++i) {
+    try {
+      passed &= compare(argv[i]);
+    } catch (const std::exception& error) {
+      std::cerr << argv[i] << ": " << error.what() << '\n';
+      passed = false;
     }
-  } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
-    return 1;
   }
+  return passed ? 0 : 1;
 }

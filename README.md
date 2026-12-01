@@ -190,20 +190,20 @@ Nodes, container indices and strings live in contiguous document-owned buffers.
 Handles remain valid as these buffers grow. Destroying or replacing a document,
 removing a referenced subtree, or calling `compact()` invalidates the affected
 handles. Copy a fetched string into `std::string` if it must survive document
-edits. Structural edits invalidate iterators over the edited container. Object
+edits. Read borrowed strings and obtain iterators from lvalue documents. Read
+`std::string` when extracting a string from a temporary document. Structural
+edits invalidate iterators over the edited container. Object
 iteration order is unspecified. `compact()` reclaims storage from
 removed and replaced subtrees. Existing code can still use `iguana::jvalue` and
 its `parse` overloads.
 
 Build the `json_dom_benchmark` CMake target in Release and pass JSON file paths as
-arguments. For the external comparisons, configure `IGUANA_DOM_NLOHMANN_DIR`
-with nlohmann/json's `single_include` directory, `IGUANA_DOM_SIMDJSON_DIR` with
-simdjson's `singleheader` directory, and `IGUANA_DOM_YYJSON_DIR` with yyjson's
-`src` directory. The benchmark reports median parse throughput across five rounds.
-Fresh runs time construction and destruction for each parse. Reused iguana and
-simdjson parsers keep their buffers between iterations. Both yyjson modes time
-document allocation and release. The pool mode uses a preallocated buffer.
-The benchmark accepts files up to 32 MiB and yyjson pools up to 512 MiB.
+arguments. Set `IGUANA_DOM_NLOHMANN_DIR` to nlohmann/json's `single_include`
+directory to include it in the comparison. The benchmark verifies parsed values
+against the owning DOM before timing and reports failures by parser. It reports
+median parse throughput across five rounds for inputs up to 32 MiB. Fresh runs
+include construction and destruction for each parse, and the reused parser keeps
+its buffers between iterations. The `jvalue` run uses its double number mode.
 
 ### Serialization of xml
 

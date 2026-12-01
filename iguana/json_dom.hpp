@@ -69,6 +69,11 @@ template <typename Char>
 using json_char_key = std::enable_if_t<
     std::is_same_v<Char, char> || std::is_same_v<Char, const char>, int>;
 
+template <typename T>
+using json_string_view_result =
+    std::enable_if_t<std::is_same_v<std::remove_cv_t<T>, std::string_view>,
+                     int>;
+
 template <typename T, typename U>
 std::optional<T> json_integer_cast(U value) noexcept {
   if constexpr (std::is_signed_v<U> && !std::is_signed_v<T>) {
@@ -1077,9 +1082,11 @@ class json {
   json at(size_t index) const&& { return json(view().at(index)); }
 
   template <typename T>
-  T get() const {
+  T get() const& {
     return view().template get<T>();
   }
+  template <typename T, detail::json_string_view_result<T> = 0>
+  T get() const&& = delete;
 
   template <typename T,
             std::enable_if_t<detail::json_readable<T>() &&
@@ -1093,14 +1100,19 @@ class json {
   operator std::string_view() const&& = delete;
 
   template <typename T, typename... Keys>
-  std::optional<T> try_get(Keys... keys) const {
+  std::optional<T> try_get(Keys... keys) const& {
     return view().template try_get<T>(keys...);
   }
+  template <typename T, typename... Keys,
+            detail::json_string_view_result<T> = 0>
+  std::optional<T> try_get(Keys... keys) const&& = delete;
 
   template <typename T>
-  T value(std::string_view key, T fallback) const {
+  T value(std::string_view key, T fallback) const& {
     return view().value(key, std::move(fallback));
   }
+  template <typename T, detail::json_string_view_result<T> = 0>
+  T value(std::string_view key, T fallback) const&& = delete;
   std::string value(std::string_view key, const char* fallback) const {
     return view().value(key, fallback);
   }
@@ -1142,6 +1154,8 @@ class json {
   auto end() & { return root().end(); }
   auto begin() const& { return view().begin(); }
   auto end() const& { return view().end(); }
+  auto begin() const&& = delete;
+  auto end() const&& = delete;
 
   template <typename T>
   void push_back(T&& value) {
