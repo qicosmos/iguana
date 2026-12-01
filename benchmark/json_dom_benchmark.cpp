@@ -58,36 +58,49 @@ size_t root_size(const iguana::jvalue& document) {
   return 1;
 }
 
-bool matches_legacy(iguana::json_view expected, const iguana::jvalue& actual) {
+// When combining child results, any other difference takes precedence.
+enum class comparison { equal, rounded_integer, different };
+
+comparison compare_legacy(iguana::json_view expected,
+                          const iguana::jvalue& actual) {
   return std::visit(
-      [&](const auto& value) {
+      [&](const auto& value) -> comparison {
         using T = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<T, iguana::jarray>) {
-          return expected.is_array() && expected.size() == value.size() &&
-                 std::equal(value.begin(), value.end(),
-                            expected.elements().begin(),
-                            [](const auto& entry, iguana::json_view item) {
-                              return matches_legacy(item, entry);
-                            });
+          if (!expected.is_array() || expected.size() != value.size()) {
+            return comparison::different;
+          }
+          auto result = comparison::equal;
+          for (size_t i = 0; i < value.size(); ++i) {
+            result = std::max(result, compare_legacy(expected[i], value[i]));
+          }
+          return result;
         }
         else if constexpr (std::is_same_v<T, iguana::jobject>) {
           if (!expected.is_object() || expected.size() != value.size()) {
-            return false;
+            return comparison::different;
           }
+          auto result = comparison::equal;
           for (const auto& [key, entry] : value) {
             auto member = expected.find(key);
-            if (!member || !matches_legacy(*member, entry)) {
-              return false;
+            if (!member) {
+              return comparison::different;
+            }
+            result = std::max(result, compare_legacy(*member, entry));
+          }
+          return result;
+        }
+        else if constexpr (!std::is_same_v<T, std::monostate>) {
+          if (expected == value) {
+            return comparison::equal;
+          }
+          if constexpr (std::is_same_v<T, double>) {
+            if (expected.is_integer() && expected.get<double>() == value) {
+              return comparison::rounded_integer;
             }
           }
-          return true;
         }
-        else if constexpr (std::is_same_v<T, std::monostate>) {
-          return false;
-        }
-        else {
-          return expected == value;
-        }
+        return comparison::different;
       },
       actual.base());
 }
@@ -120,10 +133,16 @@ bool compare(const std::string& filename) {
   std::cout << filename << " (" << input.size() << " bytes)\n"
             << "Timings include per-parse allocation and cleanup.\n";
   bool passed = true;
-  auto run = [&](const char* name, auto parse, auto matches_reference) {
+  auto run = [&](const char* name, auto parse, auto compare_reference) {
     try {
-      if (!matches_reference(parse())) {
+      const auto result = compare_reference(parse());
+      if (result == comparison::different) {
         throw std::runtime_error("parsed JSON differs from the owning DOM");
+      }
+      if (result == comparison::rounded_integer) {
+        std::cout << std::left << std::setw(24) << name
+                  << " skipped (integer precision exceeds double)\n";
+        return;
       }
       measure(name, input.size(), [&] {
         return root_size(parse());
@@ -133,10 +152,10 @@ bool compare(const std::string& filename) {
       passed = false;
     }
   };
-  const auto matches_dom = [&](const auto& value) {
-    return reference == value;
+  const auto compare_dom = [&](const auto& value) {
+    return reference == value ? comparison::equal : comparison::different;
   };
-  run("iguana json (fresh)", parse_owned, matches_dom);
+  run("iguana json (fresh)", parse_owned, compare_dom);
   {
     iguana::json_parser parser;
     run(
@@ -144,7 +163,7 @@ bool compare(const std::string& filename) {
         [&] {
           return parser.parse(input);
         },
-        matches_dom);
+        compare_dom);
   }
   run(
       "iguana jvalue (double)",
@@ -154,7 +173,7 @@ bool compare(const std::string& filename) {
         return value;
       },
       [&](const auto& value) {
-        return matches_legacy(reference, value);
+        return compare_legacy(reference, value);
       });
 
 #ifdef IGUANA_DOM_BENCHMARK_NLOHMANN
@@ -164,7 +183,7 @@ bool compare(const std::string& filename) {
         return nlohmann::json::parse(input);
       },
       [&](const auto& value) {
-        return reference == iguana::json::parse(value.dump());
+        return compare_dom(iguana::json::parse(value.dump()));
       });
 #endif
   std::cout << '\n';

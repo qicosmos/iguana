@@ -203,7 +203,8 @@ directory to include it in the comparison. The benchmark verifies parsed values
 against the owning DOM before timing and reports failures by parser. It reports
 median parse throughput across five rounds for inputs up to 32 MiB. Fresh runs
 include construction and destruction for each parse, and the reused parser keeps
-its buffers between iterations. The `jvalue` run uses its double number mode.
+its buffers between iterations. The `jvalue` run uses its double number mode and
+is skipped when integer rounding is the only difference.
 
 ### Serialization of xml
 
