@@ -55,6 +55,8 @@ assert(p1.name == "tom");
 
 ## JSON DOM
 
+存储布局、解析流程和句柄生命周期见 [JSON DOM 设计](json_dom_design.md)。
+
 用 `iguana::json` 可以直接读取和修改 JSON。文档拥有数据，解析输入可以是临时字符串。
 
 ```c++

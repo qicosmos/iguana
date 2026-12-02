@@ -128,6 +128,9 @@ Custom serializers used with this API must accept a generic output stream.
 
 ### JSON DOM
 
+See the [JSON DOM design notes (中文)](lang/json_dom_design.md) for storage,
+parsing, and handle lifetimes.
+
 Use `iguana::json` to read or edit JSON without defining a C++ schema. The
 document owns its data, so the input can be a temporary string.
 
