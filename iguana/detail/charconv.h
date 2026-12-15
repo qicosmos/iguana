@@ -205,7 +205,7 @@ IGUANA_INLINE char *to_chars_short_double(char *buffer, double value) noexcept {
 }
 
 IGUANA_NOINLINE inline char *to_chars_dragonbox(char *buffer,
-                                                 double value) noexcept {
+                                                double value) noexcept {
   return jkj::dragonbox::to_chars(value, buffer);
 }
 
@@ -235,8 +235,8 @@ IGUANA_INLINE char *to_chars(char *buffer, T value) noexcept {
   else if constexpr (std::is_signed_v<U> && (sizeof(U) >= 8)) {
     if (value < 0) {
       *buffer = '-';
-      return to_chars_unsigned(
-          buffer + 1, static_cast<uint64_t>(-(value + 1)) + 1);
+      return to_chars_unsigned(buffer + 1,
+                               static_cast<uint64_t>(-(value + 1)) + 1);
     }
     return to_chars_unsigned(buffer, static_cast<uint64_t>(value));
   }

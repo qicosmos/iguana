@@ -513,10 +513,10 @@ IGUANA_INLINE const char* json_skip_space(const char* first,
 #if defined(__SSE2__) || defined(_M_X64) || \
     (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 IGUANA_INLINE unsigned json_special_mask(__m128i bytes) noexcept {
-  const auto stop = _mm_or_si128(
-      _mm_cmplt_epi8(bytes, _mm_set1_epi8(0x20)),
-      _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8('"')),
-                   _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\'))));
+  const auto stop =
+      _mm_or_si128(_mm_cmplt_epi8(bytes, _mm_set1_epi8(0x20)),
+                   _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8('"')),
+                                _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\'))));
   return static_cast<unsigned>(_mm_movemask_epi8(stop));
 }
 #endif
@@ -535,8 +535,7 @@ IGUANA_INLINE bool json_special_word32(uint32_t word) noexcept {
   constexpr uint32_t high_bits = 0x80808080u;
   const auto quote = word ^ 0x22222222u;
   const auto slash = word ^ 0x5c5c5c5cu;
-  return ((word & high_bits) |
-          ((quote - 0x01010101u) & ~quote & high_bits) |
+  return ((word & high_bits) | ((quote - 0x01010101u) & ~quote & high_bits) |
           ((slash - 0x01010101u) & ~slash & high_bits) |
           ((word - 0x20202020u) & ~word & high_bits)) != 0;
 }
@@ -703,9 +702,9 @@ IGUANA_INLINE void json_copy_bytes(char* dest, const char* source,
     const auto* source_end = source + size;
     auto* dest_end = dest + size;
     for (; size >= 16; size -= 16, dest += 16, source += 16) {
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(dest),
-                       _mm_loadu_si128(
-                           reinterpret_cast<const __m128i*>(source)));
+      _mm_storeu_si128(
+          reinterpret_cast<__m128i*>(dest),
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(source)));
     }
     if (size != 0) {
       _mm_storeu_si128(
@@ -777,11 +776,10 @@ IGUANA_INLINE unsigned json_utf8_prefix(__m128i bytes) noexcept {
   const auto ed = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(-19));
   const auto f0 = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(-16));
   const auto f4 = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(-12));
-  const auto bad = _mm_or_si128(
-      _mm_or_si128(_mm_andnot_si128(next_ge_a0, e0),
-                   _mm_and_si128(ed, next_ge_a0)),
-      _mm_or_si128(_mm_andnot_si128(next_ge_90, f0),
-                   _mm_and_si128(f4, next_ge_90)));
+  const auto bad = _mm_or_si128(_mm_or_si128(_mm_andnot_si128(next_ge_a0, e0),
+                                             _mm_and_si128(ed, next_ge_a0)),
+                                _mm_or_si128(_mm_andnot_si128(next_ge_90, f0),
+                                             _mm_and_si128(f4, next_ge_90)));
   if (static_cast<unsigned>(_mm_movemask_epi8(bad)) & 0x7fffu) {
     return 0;
   }
@@ -813,9 +811,9 @@ json_utf8_prefix_avx2(__m256i bytes) noexcept {
   if (continuation != static_cast<unsigned>(expected)) {
     return 0;
   }
-  const auto invalid = _mm256_or_si256(
-      _mm256_cmpgt_epi8(_mm256_set1_epi8(-62), bytes),
-      _mm256_cmpgt_epi8(bytes, _mm256_set1_epi8(-12)));
+  const auto invalid =
+      _mm256_or_si256(_mm256_cmpgt_epi8(_mm256_set1_epi8(-62), bytes),
+                      _mm256_cmpgt_epi8(bytes, _mm256_set1_epi8(-12)));
   if (leads & static_cast<unsigned>(_mm256_movemask_epi8(invalid))) {
     return 0;
   }
@@ -827,21 +825,20 @@ json_utf8_prefix_avx2(__m256i bytes) noexcept {
   const auto ed = _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(-19));
   const auto f0 = _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(-16));
   const auto f4 = _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(-12));
-  const auto bad = _mm256_or_si256(
-      _mm256_or_si256(_mm256_andnot_si256(next_ge_a0, e0),
-                      _mm256_and_si256(ed, next_ge_a0)),
-      _mm256_or_si256(_mm256_andnot_si256(next_ge_90, f0),
-                      _mm256_and_si256(f4, next_ge_90)));
+  const auto bad =
+      _mm256_or_si256(_mm256_or_si256(_mm256_andnot_si256(next_ge_a0, e0),
+                                      _mm256_and_si256(ed, next_ge_a0)),
+                      _mm256_or_si256(_mm256_andnot_si256(next_ge_90, f0),
+                                      _mm256_and_si256(f4, next_ge_90)));
   if (static_cast<unsigned>(_mm256_movemask_epi8(bad)) & 0x7fffffffu) {
     return 0;
   }
   const unsigned incomplete = (leads & 0x80000000u) |
                               (long_leads & 0x40000000u) |
                               (four_byte & 0x20000000u);
-  return incomplete
-             ? static_cast<unsigned>(countr_zero(
-                   static_cast<unsigned long long>(incomplete)))
-             : 32;
+  return incomplete ? static_cast<unsigned>(countr_zero(
+                          static_cast<unsigned long long>(incomplete)))
+                    : 32;
 }
 
 // Scans JSON string content in 32-byte blocks. Returns the first quote,
@@ -849,20 +846,17 @@ json_utf8_prefix_avx2(__m256i bytes) noexcept {
 __attribute__((target("avx2"))) inline const char* json_scan_string_body_avx2(
     const char* p, const char* last, const char*& error) noexcept {
   while (last - p >= 32) {
-    const auto bytes =
-        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     const auto count = json_utf8_prefix_avx2(bytes);
     if (count != 0) {
       const auto control = _mm256_cmpeq_epi8(
-          _mm256_max_epu8(bytes, _mm256_set1_epi8(31)),
-          _mm256_set1_epi8(31));
+          _mm256_max_epu8(bytes, _mm256_set1_epi8(31)), _mm256_set1_epi8(31));
       const auto delimiter =
           _mm256_or_si256(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('"')),
                           _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('\\')));
-      const auto stop = static_cast<unsigned>(_mm256_movemask_epi8(
-          _mm256_or_si256(control, delimiter)));
-      const auto valid_bits =
-          count == 32 ? 0xffffffffu : ((1u << count) - 1u);
+      const auto stop = static_cast<unsigned>(
+          _mm256_movemask_epi8(_mm256_or_si256(control, delimiter)));
+      const auto valid_bits = count == 32 ? 0xffffffffu : ((1u << count) - 1u);
       const auto hits = stop & valid_bits;
       if (hits) {
         return p + countr_zero(hits);
@@ -916,28 +910,25 @@ json_utf8_lookup_block_avx2(__m256i input, __m128i& carry, __m256i& error,
   const auto p1hi = _mm256_and_si256(_mm256_srli_epi16(prev1, 4), mask0f);
   const auto p1lo = _mm256_and_si256(prev1, mask0f);
   const auto uhi = _mm256_and_si256(_mm256_srli_epi16(input, 4), mask0f);
-  const auto sc = _mm256_and_si256(
-      _mm256_and_si256(_mm256_shuffle_epi8(t1h, p1hi),
-                       _mm256_shuffle_epi8(t1l, p1lo)),
-      _mm256_shuffle_epi8(t2h, uhi));
+  const auto sc =
+      _mm256_and_si256(_mm256_and_si256(_mm256_shuffle_epi8(t1h, p1hi),
+                                        _mm256_shuffle_epi8(t1l, p1lo)),
+                       _mm256_shuffle_epi8(t2h, uhi));
   const auto m23 = _mm256_or_si256(_mm256_subs_epu8(prev2, c60),
                                    _mm256_subs_epu8(prev3, c70));
-  error = _mm256_or_si256(error,
-                          _mm256_xor_si256(_mm256_and_si256(m23, c80), sc));
+  error =
+      _mm256_or_si256(error, _mm256_xor_si256(_mm256_and_si256(m23, c80), sc));
   carry = _mm256_extracti128_si256(input, 1);
 }
 
 __attribute__((target("avx2"))) bool json_utf8_valid_avx2(
     const char* first, const char* last) noexcept {
-  const auto t1h = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b1h)));
-  const auto t1l = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b1l)));
-  const auto t2h = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b2h)));
+  const auto t1h = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1h)));
+  const auto t1l = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1l)));
+  const auto t2h = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b2h)));
   const auto zero = _mm256_setzero_si256();
   __m256i error = zero;
   __m128i carry = _mm_setzero_si128();
@@ -945,8 +936,7 @@ __attribute__((target("avx2"))) bool json_utf8_valid_avx2(
   const auto* p = first;
   size_t remaining = size;
   while (remaining >= 32) {
-    const auto input =
-        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto input = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     json_utf8_lookup_block_avx2(input, carry, error, t1h, t1l, t2h);
     p += 32;
     remaining -= 32;
@@ -967,15 +957,12 @@ __attribute__((target("avx2"))) bool json_utf8_valid_avx2(
 
 __attribute__((target("avx2"))) bool json_utf8_copy_valid_avx2(
     char* dest, const char* first, const char* last) noexcept {
-  const auto t1h = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b1h)));
-  const auto t1l = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b1l)));
-  const auto t2h = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b2h)));
+  const auto t1h = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1h)));
+  const auto t1l = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1l)));
+  const auto t2h = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b2h)));
   const auto zero = _mm256_setzero_si256();
   __m256i error = zero;
   __m128i carry = _mm_setzero_si128();
@@ -984,8 +971,7 @@ __attribute__((target("avx2"))) bool json_utf8_copy_valid_avx2(
   auto* out = dest;
   size_t remaining = size;
   while (remaining >= 32) {
-    const auto input =
-        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto input = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(out), input);
     json_utf8_lookup_block_avx2(input, carry, error, t1h, t1l, t2h);
     p += 32;
@@ -1017,31 +1003,27 @@ alignas(32) inline constexpr uint8_t json_utf8_byte_indices[32] = {
 // Returns 0 when a valid quote was found, or 1 when the slow path is needed.
 __attribute__((target("avx2"))) inline int json_find_string_end_avx2(
     const char* start, const char* last, const char*& stop) noexcept {
-  const auto t1h = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b1h)));
-  const auto t1l = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b1l)));
-  const auto t2h = _mm256_broadcastsi128_si256(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(
-          json_utf8_lookup_tables_.b2h)));
+  const auto t1h = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1h)));
+  const auto t1l = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1l)));
+  const auto t2h = _mm256_broadcastsi128_si256(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b2h)));
   const auto zero = _mm256_setzero_si256();
   const auto c1f = _mm256_set1_epi8(0x1f);
   const auto quote = _mm256_set1_epi8('"');
   const auto slash = _mm256_set1_epi8('\\');
-  const auto indices =
-      _mm256_load_si256(reinterpret_cast<const __m256i*>(json_utf8_byte_indices));
+  const auto indices = _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(json_utf8_byte_indices));
   __m256i error = zero;
   __m128i carry = _mm_setzero_si128();
   const auto* p = start;
   while (last - p >= 32) {
-    const auto input =
-        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
-    const auto stop_mask = _mm256_or_si256(
-        _mm256_cmpeq_epi8(_mm256_subs_epu8(input, c1f), zero),
-        _mm256_or_si256(_mm256_cmpeq_epi8(input, quote),
-                        _mm256_cmpeq_epi8(input, slash)));
+    const auto input = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto stop_mask =
+        _mm256_or_si256(_mm256_cmpeq_epi8(_mm256_subs_epu8(input, c1f), zero),
+                        _mm256_or_si256(_mm256_cmpeq_epi8(input, quote),
+                                        _mm256_cmpeq_epi8(input, slash)));
     const auto bits = static_cast<unsigned>(_mm256_movemask_epi8(stop_mask));
     if (bits == 0) {
       json_utf8_lookup_block_avx2(input, carry, error, t1h, t1l, t2h);
@@ -1052,8 +1034,8 @@ __attribute__((target("avx2"))) inline int json_find_string_end_avx2(
     if (p[pos] != '"') {
       return 1;
     }
-    const auto keep = _mm256_cmpgt_epi8(_mm256_set1_epi8(static_cast<char>(pos)),
-                                        indices);
+    const auto keep =
+        _mm256_cmpgt_epi8(_mm256_set1_epi8(static_cast<char>(pos)), indices);
     json_utf8_lookup_block_avx2(_mm256_and_si256(input, keep), carry, error,
                                 t1h, t1l, t2h);
     const auto eq = _mm256_cmpeq_epi8(error, zero);
@@ -1070,10 +1052,10 @@ __attribute__((target("avx2"))) inline int json_find_string_end_avx2(
   alignas(32) char tail[32] = {};
   std::memcpy(tail, p, remaining);
   const auto input = _mm256_load_si256(reinterpret_cast<const __m256i*>(tail));
-  const auto stop_mask = _mm256_or_si256(
-      _mm256_cmpeq_epi8(_mm256_subs_epu8(input, c1f), zero),
-      _mm256_or_si256(_mm256_cmpeq_epi8(input, quote),
-                      _mm256_cmpeq_epi8(input, slash)));
+  const auto stop_mask =
+      _mm256_or_si256(_mm256_cmpeq_epi8(_mm256_subs_epu8(input, c1f), zero),
+                      _mm256_or_si256(_mm256_cmpeq_epi8(input, quote),
+                                      _mm256_cmpeq_epi8(input, slash)));
   const auto valid_bits = (1u << remaining) - 1u;
   const auto bits =
       static_cast<unsigned>(_mm256_movemask_epi8(stop_mask)) & valid_bits;
@@ -1084,8 +1066,8 @@ __attribute__((target("avx2"))) inline int json_find_string_end_avx2(
   if (p[pos] != '"') {
     return 1;
   }
-  const auto keep = _mm256_cmpgt_epi8(_mm256_set1_epi8(static_cast<char>(pos)),
-                                      indices);
+  const auto keep =
+      _mm256_cmpgt_epi8(_mm256_set1_epi8(static_cast<char>(pos)), indices);
   json_utf8_lookup_block_avx2(_mm256_and_si256(input, keep), carry, error, t1h,
                               t1l, t2h);
   const auto eq = _mm256_cmpeq_epi8(error, zero);
@@ -1505,8 +1487,8 @@ class json_parser {
     const auto offset = dom_index(storage_.children.size());
     dom_index(size_t(offset) + node.size);
     node.set_children(offset, node.size);
-    storage_.children.insert(storage_.children.end(),
-                             pending_.begin() + start, pending_.end());
+    storage_.children.insert(storage_.children.end(), pending_.begin() + start,
+                             pending_.end());
     pending_.resize(start);
   }
 
@@ -1573,8 +1555,8 @@ class json_parser {
     bool ok;
   };
 
-  IGUANA_NOINLINE static json_u64_parse json_parse_u64_exact(
-      const char* first, const char* last) {
+  IGUANA_NOINLINE static json_u64_parse json_parse_u64_exact(const char* first,
+                                                             const char* last) {
     uint64_t value = 0;
     auto result = std::from_chars(first, last, value);
     if (result.ec != std::errc{}) {
@@ -1698,9 +1680,8 @@ class json_parser {
     }
 #else
     while (fast_float::is_made_of_eight_digits_fast(p_)) {
-      fraction_value =
-          fraction_value * 100000000 +
-          fast_float::parse_eight_digits_unrolled(p_);
+      fraction_value = fraction_value * 100000000 +
+                       fast_float::parse_eight_digits_unrolled(p_);
       p_ += 8;
     }
     if (json_four_digits(p_)) {
@@ -1729,8 +1710,8 @@ class json_parser {
       using format = fast_float::binary_format<double>;
       double value;
       if (combined <= format::max_mantissa_fast_path()) {
-        value = static_cast<double>(combined) /
-                format::exact_power_of_ten(digits);
+        value =
+            static_cast<double>(combined) / format::exact_power_of_ten(digits);
         return json_node::real(negative ? -value : value);
       }
       auto mantissa = fast_float::compute_float<format>(-digits, combined);
@@ -1963,8 +1944,7 @@ class json_parser {
                          _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\')));
         const auto stop = static_cast<unsigned>(
             _mm_movemask_epi8(_mm_or_si128(control, delimiter)));
-        const auto valid_bits =
-            count == 16 ? 0xffffu : ((1u << count) - 1u);
+        const auto valid_bits = count == 16 ? 0xffffu : ((1u << count) - 1u);
         const auto hits = stop & valid_bits;
         if (hits) {
           return p + countr_zero(hits);
@@ -2017,8 +1997,7 @@ class json_parser {
       if (json_find_string_end_avx2(p_, end_, stop) == 0) {
         p_ = stop + 1;
         const auto size = static_cast<json_index>(stop - first);
-        return {static_cast<uint64_t>(
-                    static_cast<json_index>(first - begin_)) |
+        return {static_cast<uint64_t>(static_cast<json_index>(first - begin_)) |
                     json_node_plain_bits,
                 size, json_kind::string};
       }
@@ -2038,10 +2017,10 @@ class json_parser {
         if (!escaped) {
           const auto size = static_cast<json_index>(p_ - first);
           ++p_;
-          return {static_cast<uint64_t>(
-                      static_cast<json_index>(first - begin_)) |
-                      json_node_plain_bits,
-                  size, json_kind::string};
+          return {
+              static_cast<uint64_t>(static_cast<json_index>(first - begin_)) |
+                  json_node_plain_bits,
+              size, json_kind::string};
         }
         const auto length = static_cast<size_t>(p_ - segment);
         json_copy_bytes(out, segment, length);

@@ -157,11 +157,9 @@ inline constexpr json_utf8_mask_table json_utf8_masks{};
 
 IGUANA_INLINE bool json_utf8_validate_masked(__m128i bytes,
                                              const uint8_t* keep_row) {
-  const auto keep =
-      _mm_loadu_si128(reinterpret_cast<const __m128i*>(keep_row));
-  const auto masked = _mm_or_si128(
-      _mm_and_si128(bytes, keep),
-      _mm_andnot_si128(keep, _mm_set1_epi8('A')));
+  const auto keep = _mm_loadu_si128(reinterpret_cast<const __m128i*>(keep_row));
+  const auto masked = _mm_or_si128(_mm_and_si128(bytes, keep),
+                                   _mm_andnot_si128(keep, _mm_set1_epi8('A')));
   return json_utf8_prefix(masked) == 16;
 }
 
@@ -351,11 +349,10 @@ inline IGUANA_NOINLINE void write_json_string_utf8(std::string& out,
 }
 
 #if IGUANA_DETAIL_AVX2
-__attribute__((target("avx2"))) inline const char*
-json_escape_scan_end_avx2(const char* p, const char* last) {
+__attribute__((target("avx2"))) inline const char* json_escape_scan_end_avx2(
+    const char* p, const char* last) {
   while (last - p >= 32) {
-    const auto bytes =
-        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     const auto count = json_utf8_prefix_avx2(bytes);
     if (count == 0) {
       const auto byte = static_cast<unsigned char>(*p);
@@ -377,13 +374,12 @@ json_escape_scan_end_avx2(const char* p, const char* last) {
         _mm256_cmpeq_epi8(_mm256_max_epu8(bytes, _mm256_set1_epi8(0x1f)),
                           _mm256_set1_epi8(0x1f)),
         _mm256_set1_epi8(-1));
-    const auto delimiter = _mm256_or_si256(
-        _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('"')),
-        _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('\\')));
+    const auto delimiter =
+        _mm256_or_si256(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('"')),
+                        _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('\\')));
     const auto stop = static_cast<unsigned>(
         _mm256_movemask_epi8(_mm256_or_si256(control, delimiter)));
-    const auto valid_bits =
-        count == 32 ? 0xffffffffu : ((1u << count) - 1u);
+    const auto valid_bits = count == 32 ? 0xffffffffu : ((1u << count) - 1u);
     const auto hits = stop & valid_bits;
     if (hits) {
       return p + countr_zero(hits);
@@ -395,7 +391,7 @@ json_escape_scan_end_avx2(const char* p, const char* last) {
 #endif
 
 IGUANA_INLINE const char* json_escape_scan_end(const char* p,
-                                              const char* last) noexcept {
+                                               const char* last) noexcept {
 #if IGUANA_DETAIL_AVX2
   if (last - p >= 32 && __builtin_cpu_supports("avx2")) {
     p = json_escape_scan_end_avx2(p, last);
@@ -518,8 +514,8 @@ inline IGUANA_NOINLINE void write_json_string_slow(std::string& out,
   out.append(buffer, static_cast<size_t>(dst - buffer));
 }
 
-IGUANA_INLINE void write_json_string_plain(std::string& out,
-                                           const char* first, size_t size) {
+IGUANA_INLINE void write_json_string_plain(std::string& out, const char* first,
+                                           size_t size) {
   out.push_back('"');
   out.append(first, size);
   out.push_back('"');
