@@ -1,5 +1,6 @@
 #pragma once
 #include <charconv>
+#include <cstring>
 
 #include "dragonbox_to_chars.h"
 #include "fast_float.h"
@@ -106,6 +107,7 @@ IGUANA_INLINE void to_chars_eight_digits(char *out, unsigned value) noexcept {
   to_chars_four_digits(out + 4, value % 10000u);
 }
 
+// Requires value <= 9999.
 IGUANA_INLINE char *to_chars_head_digits(char *p, unsigned value) noexcept {
   if (value >= 1000u) {
     p -= 4;
@@ -158,52 +160,6 @@ inline char *to_chars_unsigned(char *buffer, uint64_t value) noexcept {
   return end;
 }
 
-IGUANA_INLINE char *to_chars_short_double(char *buffer, double value) noexcept {
-  const auto magnitude = value < 0 ? -value : value;
-  if (!(magnitude > 0.0) || magnitude >= 1e13) {
-    return nullptr;
-  }
-  const auto scaled = static_cast<int64_t>(magnitude * 100.0 + 0.5);
-  if (static_cast<double>(scaled) / 100.0 == magnitude) {
-    auto *out = buffer;
-    if (value < 0) {
-      *out++ = '-';
-    }
-    const auto whole = static_cast<uint64_t>(scaled) / 100;
-    const auto fraction = static_cast<unsigned>(scaled % 100);
-    out = to_chars_unsigned(out, whole);
-    *out++ = '.';
-    *out++ = dec_::digits[fraction * 2];
-    *out++ = dec_::digits[fraction * 2 + 1];
-    return out;
-  }
-  if (magnitude < 1e9) {
-    const auto scaled = static_cast<int64_t>(magnitude * 1000000.0 + 0.5);
-    if (static_cast<double>(scaled) / 1000000.0 == magnitude) {
-      auto *out = buffer;
-      if (value < 0) {
-        *out++ = '-';
-      }
-      const auto whole = static_cast<uint64_t>(scaled) / 1000000;
-      auto fraction = static_cast<unsigned>(scaled % 1000000);
-      out = to_chars_unsigned(out, whole);
-      *out++ = '.';
-      const auto high = fraction / 10000;
-      fraction -= high * 10000;
-      const auto middle = fraction / 100;
-      const auto low = fraction - middle * 100;
-      *out++ = dec_::digits[high * 2];
-      *out++ = dec_::digits[high * 2 + 1];
-      *out++ = dec_::digits[middle * 2];
-      *out++ = dec_::digits[middle * 2 + 1];
-      *out++ = dec_::digits[low * 2];
-      *out++ = dec_::digits[low * 2 + 1];
-      return out;
-    }
-  }
-  return nullptr;
-}
-
 IGUANA_NOINLINE inline char *to_chars_dragonbox(char *buffer,
                                                 double value) noexcept {
   return jkj::dragonbox::to_chars(value, buffer);
@@ -215,9 +171,6 @@ IGUANA_INLINE char *to_chars_floating(char *buffer, U value) noexcept {
     return static_cast<char *>(to_chars_float(value, buffer));
   }
   else if constexpr (std::is_same_v<U, double>) {
-    if (auto *short_value = to_chars_short_double(buffer, value)) {
-      return short_value;
-    }
     return to_chars_dragonbox(buffer, value);
   }
   else {
