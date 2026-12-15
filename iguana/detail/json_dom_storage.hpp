@@ -20,6 +20,8 @@
     (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #endif
+// AVX2 helpers use target("avx2") and are only called after
+// __builtin_cpu_supports("avx2"), so no compile-time -mavx2 check is needed.
 #if defined(__GNUC__) && defined(__x86_64__)
 #include <immintrin.h>
 #define IGUANA_DETAIL_AVX2 1
