@@ -230,10 +230,27 @@ struct json_storage {
 
   json_node string_node(std::string_view str) {
     json_write_hint_state.clear();
-    const auto offset = dom_index(strings.size());
+    // Keep 16 trailing zero bytes so the writer can load full 16-byte blocks
+    // from any string start; reuse that padding for the new string.
+    if (strings.size() < 16) {
+      strings.append(16 - strings.size(), static_cast<char>(0));
+    }
+    const auto offset = dom_index(strings.size() - 16);
     const auto size = dom_index(str.size());
     dom_index(strings.size() + size);
-    strings.append(str);
+    std::string copy;
+    const auto* data = str.data();
+    const auto* strings_data = strings.data();
+    std::less<const char*> less;
+    if (!str.empty() && !less(data, strings_data) &&
+        less(data, strings_data + strings.size())) {
+      copy.assign(str);
+      data = copy.data();
+    }
+    strings.resize(strings.size() + size);
+    if (size != 0) {
+      std::memcpy(strings.data() + offset, data, size);
+    }
     return {offset, size, json_kind::string};
   }
 
