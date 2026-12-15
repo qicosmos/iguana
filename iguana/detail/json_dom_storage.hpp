@@ -35,12 +35,6 @@
 #define IGUANA_ST_UNLIKELY(x) (x)
 #endif
 
-#if defined(__GNUC__) && !defined(__clang__)
-#define IGUANA_ST_HOT __attribute__((optimize("O3")))
-#else
-#define IGUANA_ST_HOT
-#endif
-
 namespace iguana {
 
 enum class json_errc {
@@ -200,6 +194,8 @@ struct json_child {
 
 // High bit of a string node's data marks content proven escape-free and valid
 // UTF-8 by the parser (string offsets are bounded by the DOM capacity).
+// offset() keeps the low 32 bits and size is stored separately, so the bit
+// does not leak into accessors.
 inline constexpr uint64_t json_node_plain_bits = uint64_t{1} << 63;
 
 struct json_write_hint_state_t {
@@ -416,6 +412,9 @@ inline bool json_digit(char c) noexcept {
   return static_cast<unsigned>(c - '0') < 10;
 }
 
+// Fixed-width loads in this group may read up to 16 bytes from the given
+// position. The parser's input copy is zero-padded by 16 bytes, so reads near
+// the input end stay within the buffer.
 IGUANA_INLINE bool json_four_digits(const char* chars) noexcept {
   uint32_t value;
   std::memcpy(&value, chars, sizeof(value));
@@ -433,6 +432,7 @@ IGUANA_INLINE uint32_t json_parse_four_digits(const char* chars) noexcept {
 #if defined(__SSE2__) || defined(_M_X64) || \
     (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 // Number of leading ASCII digits, capped at 16.
+// Requires at least 16 readable bytes at p.
 IGUANA_INLINE unsigned json_digit_run16(const char* p) noexcept {
   const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
   const auto ge_zero = _mm_cmpgt_epi8(bytes, _mm_set1_epi8('0' - 1));
@@ -446,6 +446,7 @@ IGUANA_INLINE unsigned json_digit_run16(const char* p) noexcept {
 }
 
 // Parses n (1..8) digits as an unsigned integer.
+// Requires 8 readable bytes at p even when n < 8.
 IGUANA_INLINE uint64_t json_parse_digits_le8(const char* p,
                                              unsigned n) noexcept {
   uint64_t word;
@@ -457,6 +458,7 @@ IGUANA_INLINE uint64_t json_parse_digits_le8(const char* p,
 }
 
 // Parses n (1..16) digits as an unsigned integer.
+// Requires 16 readable bytes at p.
 IGUANA_INLINE uint64_t json_parse_digits_le16(const char* p,
                                               unsigned n) noexcept {
   if (n <= 8) {
@@ -496,18 +498,10 @@ IGUANA_NOINLINE const char* json_skip_space_slow(const char* first,
     }
   }
 #endif
-  while (json_space(*first)) {
+  while (first < last && json_space(*first)) {
     ++first;
   }
   return first;
-}
-
-IGUANA_INLINE const char* json_skip_space(const char* first,
-                                          const char* last) noexcept {
-  if (!json_space(*first)) {
-    return first;
-  }
-  return json_skip_space_slow(first, last);
 }
 
 #if defined(__SSE2__) || defined(_M_X64) || \
@@ -1168,7 +1162,8 @@ class json_parser {
     if (input_size != 0) {
       std::memcpy(storage_.strings.data(), data, input_size);
     }
-    // Zero padding lets string scans always read a full 16-byte block.
+    // Zero padding lets string and number scans read a full 16-byte block
+    // at or past the input end.
     begin_ = storage_.strings.data();
     p_ = begin_;
     end_ = begin_ + input_size;
@@ -1328,7 +1323,6 @@ class json_parser {
     return add_node({0, 0, kind});
   }
 
-  IGUANA_ST_HOT
   json_index parse_array(unsigned depth) {
     auto index = open_scope(depth, json_kind::array);
     if (consume(']')) {
@@ -1377,7 +1371,6 @@ class json_parser {
     return index;
   }
 
-  IGUANA_ST_HOT
   json_index parse_object(unsigned depth) {
     auto index = open_scope(depth, json_kind::object);
     if (consume('}')) {
@@ -1480,7 +1473,6 @@ class json_parser {
     }
   }
 
-  IGUANA_ST_HOT
   void finish_scope(json_index index, size_t start) {
     auto& node = storage_.nodes[index];
     node.size = dom_index(pending_.size() - start);
@@ -1565,7 +1557,6 @@ class json_parser {
     return {value, true};
   }
 
-  IGUANA_ST_HOT
   json_node parse_number() {
     const auto start = p_;
     const bool negative = consume('-');
@@ -1653,7 +1644,6 @@ class json_parser {
     return parse_real(start);
   }
 
-  IGUANA_ST_HOT
   json_node parse_fraction(const char* first, uint64_t significand,
                            std::ptrdiff_t integer_digits, bool negative) {
     const auto fraction = ++p_;
@@ -1817,7 +1807,7 @@ class json_parser {
     }
   }
 
-  IGUANA_ST_HOT void append_escapes(char*& out, bool& needs_escape) {
+  void append_escapes(char*& out, bool& needs_escape) {
     do {
       bool decoded_fast = false;
       if (end_ - p_ >= 6 && p_[1] == 'u') {
@@ -1987,7 +1977,6 @@ class json_parser {
     return p;
   }
 
-  IGUANA_ST_HOT
   json_node parse_string_slow(const char* first) {
     bool needs_escape = false;
 #if IGUANA_DETAIL_AVX2

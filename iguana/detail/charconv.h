@@ -74,6 +74,7 @@ struct to_chars_decimal_table {
 };
 inline constexpr to_chars_decimal_table to_chars_decimal{};
 
+// Requires value != 0.
 IGUANA_INLINE unsigned to_chars_bit_length(uint64_t value) noexcept {
 #if defined(_MSC_VER) && defined(_M_X64)
   unsigned long index = 0;
@@ -160,6 +161,8 @@ inline char *to_chars_unsigned(char *buffer, uint64_t value) noexcept {
   return end;
 }
 
+// inline allows this header definition; noinline keeps the bulky formatter
+// out of callers.
 IGUANA_NOINLINE inline char *to_chars_dragonbox(char *buffer,
                                                 double value) noexcept {
   return jkj::dragonbox::to_chars(value, buffer);
