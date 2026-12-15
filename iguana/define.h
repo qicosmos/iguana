@@ -21,6 +21,14 @@
 #define IGUANA__INLINE_LAMBDA constexpr __attribute__((always_inline))
 #endif
 
+#if defined __clang__ || defined __GNUC__
+#define IGUANA_NOINLINE __attribute__((noinline))
+#elif defined _MSC_VER
+#define IGUANA_NOINLINE __declspec(noinline)
+#else
+#define IGUANA_NOINLINE
+#endif
+
 #if __has_cpp_attribute(likely) && __has_cpp_attribute(unlikely) && \
     __cplusplus >= 202002L
 #define IGUANA_LIKELY [[likely]]

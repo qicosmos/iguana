@@ -21,6 +21,14 @@ class json_ref;
 template <bool Object, bool Mutable, bool Direct = false>
 class json_range;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define IGUANA_DOM_LIKELY(x) __builtin_expect(!!(x), 1)
+#define IGUANA_DOM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define IGUANA_DOM_LIKELY(x) (x)
+#define IGUANA_DOM_UNLIKELY(x) (x)
+#endif
+
 namespace detail {
 
 struct json_comparison;
@@ -123,56 +131,443 @@ struct json_member_path {
   }
 };
 
-inline void write_json_string(std::string& out, std::string_view text) {
-  out.push_back('"');
-  const auto* first = text.empty() ? "" : text.data();
-  const auto* last = first + text.size();
-  for (const auto* p = first; p != last;) {
-    p = json_ascii_end(p, last);
-    if (p == last) {
-      break;
+[[noreturn]] inline IGUANA_NOINLINE void json_throw_invalid_utf8() {
+  throw std::invalid_argument("invalid UTF-8 in JSON string");
+}
+
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+struct json_utf8_mask_table {
+  alignas(16) uint8_t head[17][16];
+  alignas(16) uint8_t tail[16][16];
+  constexpr json_utf8_mask_table() : head{}, tail{} {
+    for (unsigned n = 0; n <= 16; ++n) {
+      for (unsigned i = 0; i < 16; ++i) {
+        head[n][i] = i < n ? 0xff : 0;
+      }
     }
-    auto byte = static_cast<unsigned char>(*p);
-    if (byte >= 0x80) {
-      p = json_utf8_end(p, last);
-      if (!p) {
-        throw std::invalid_argument("invalid UTF-8 in JSON string");
+    for (unsigned n = 0; n < 16; ++n) {
+      for (unsigned i = 0; i < 16; ++i) {
+        tail[n][i] = i >= 16 - n ? 0xff : 0;
+      }
+    }
+  }
+};
+inline constexpr json_utf8_mask_table json_utf8_masks{};
+
+IGUANA_INLINE bool json_utf8_validate_masked(__m128i bytes,
+                                             const uint8_t* keep_row) {
+  const auto keep = _mm_loadu_si128(reinterpret_cast<const __m128i*>(keep_row));
+  const auto masked = _mm_or_si128(_mm_and_si128(bytes, keep),
+                                   _mm_andnot_si128(keep, _mm_set1_epi8('A')));
+  return json_utf8_prefix(masked) == 16;
+}
+
+IGUANA_INLINE bool json_utf8_load_safe16(const char* p, __m128i& out) {
+  if ((reinterpret_cast<std::uintptr_t>(p) & 4095u) <= 4096u - 16u) {
+    out = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    return true;
+  }
+  return false;
+}
+#endif
+
+IGUANA_INLINE bool json_utf8_valid(const char* first,
+                                   const char* last) noexcept {
+  const auto size = static_cast<size_t>(last - first);
+  if (size == 0) {
+    return true;
+  }
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+  if (size < 16) {
+    __m128i bytes;
+    if (json_utf8_load_safe16(first, bytes)) {
+      return json_utf8_validate_masked(bytes, json_utf8_masks.head[size]);
+    }
+  }
+  else {
+#if IGUANA_DETAIL_AVX2
+    if (__builtin_cpu_supports("avx2")) {
+      return json_utf8_valid_avx2(first, last);
+    }
+#endif
+    const auto* p = first;
+    while (last - p >= 16) {
+      const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+      const auto count = json_utf8_prefix(bytes);
+      if (count == 0) {
+        if (static_cast<unsigned char>(*p) < 0x80) {
+          ++p;
+          continue;
+        }
+        p = json_utf8_end(p, last);
+        if (!p) {
+          return false;
+        }
+        continue;
+      }
+      p += count;
+    }
+    if (p != last) {
+      const auto rem = static_cast<size_t>(last - p);
+      const auto bytes =
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(last - 16));
+      return json_utf8_validate_masked(bytes, json_utf8_masks.tail[rem]);
+    }
+    return true;
+  }
+#endif
+  const auto* p = first;
+  while (p != last) {
+    if (static_cast<unsigned char>(*p) < 0x80) {
+      ++p;
+      continue;
+    }
+    p = json_utf8_end(p, last);
+    if (!p) {
+      return false;
+    }
+  }
+  return true;
+}
+
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+IGUANA_INLINE bool json_utf8_copy_one(char*& out, const char*& p,
+                                      const char* last) noexcept {
+  if (static_cast<unsigned char>(*p) < 0x80) {
+    *out++ = *p++;
+    return true;
+  }
+  const auto* next = json_utf8_end(p, last);
+  if (!next) {
+    return false;
+  }
+  const auto length = static_cast<size_t>(next - p);
+  out[0] = p[0];
+  out[1] = p[1];
+  if (length > 2) {
+    out[2] = p[2];
+    if (length > 3) {
+      out[3] = p[3];
+    }
+  }
+  out += length;
+  p = next;
+  return true;
+}
+
+// Validates UTF-8 while copying; dest is only meaningful on success.
+IGUANA_INLINE bool json_utf8_copy_valid(char* dest, const char* first,
+                                        const char* last) noexcept {
+  const auto size = static_cast<size_t>(last - first);
+  if (size == 0) {
+    return true;
+  }
+  if (size < 16) {
+    __m128i bytes;
+    if (json_utf8_load_safe16(first, bytes)) {
+      if (!json_utf8_validate_masked(bytes, json_utf8_masks.head[size])) {
+        return false;
+      }
+      json_copy_bytes(dest, first, size);
+      return true;
+    }
+    const auto* p = first;
+    auto* out = dest;
+    while (p != last) {
+      if (!json_utf8_copy_one(out, p, last)) {
+        return false;
+      }
+    }
+    return true;
+  }
+#if IGUANA_DETAIL_AVX2
+  if (__builtin_cpu_supports("avx2")) {
+    return json_utf8_copy_valid_avx2(dest, first, last);
+  }
+#endif
+  const auto* p = first;
+  auto* out = dest;
+  while (last - p >= 16) {
+    const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    const auto count = json_utf8_prefix(bytes);
+    if (count == 0) {
+      if (!json_utf8_copy_one(out, p, last)) {
+        return false;
       }
       continue;
     }
-    out.append(first, p - first);
-    out.push_back('\\');
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out), bytes);
+    p += count;
+    out += count;
+  }
+  if (p != last) {
+    const auto rem = static_cast<size_t>(last - p);
+    const auto bytes =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(last - 16));
+    if (!json_utf8_validate_masked(bytes, json_utf8_masks.tail[rem])) {
+      return false;
+    }
+    for (size_t i = 0; i < rem; ++i) {
+      out[i] = p[i];
+    }
+  }
+  return true;
+}
+#endif
+
+inline IGUANA_NOINLINE void write_json_string_utf8(std::string& out,
+                                                   std::string_view text) {
+  const auto* first = text.data();
+  const auto size = text.size();
+  if (size <= 250) {
+    char buffer[256];
+    buffer[0] = '"';
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    if (!json_utf8_copy_valid(buffer + 1, first, first + size)) {
+      json_throw_invalid_utf8();
+    }
+#else
+    if (!json_utf8_valid(first, first + size)) {
+      json_throw_invalid_utf8();
+    }
+    json_copy_bytes(buffer + 1, first, size);
+#endif
+    buffer[size + 1] = '"';
+    out.append(buffer, size + 2);
+    return;
+  }
+  if (!json_utf8_valid(first, first + size)) {
+    json_throw_invalid_utf8();
+  }
+  out.push_back('"');
+  out.append(first, size);
+  out.push_back('"');
+}
+
+#if IGUANA_DETAIL_AVX2
+__attribute__((target("avx2"))) inline const char* json_escape_scan_end_avx2(
+    const char* p, const char* last) {
+  while (last - p >= 32) {
+    const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const auto count = json_utf8_prefix_avx2(bytes);
+    if (count == 0) {
+      const auto byte = static_cast<unsigned char>(*p);
+      if (byte < 0x20 || byte == '"' || byte == '\\') {
+        return p;
+      }
+      if (byte < 0x80) {
+        ++p;
+        continue;
+      }
+      const auto next = json_utf8_end(p, last);
+      if (!next) {
+        json_throw_invalid_utf8();
+      }
+      p = next;
+      continue;
+    }
+    const auto control = _mm256_cmpeq_epi8(
+        _mm256_cmpeq_epi8(_mm256_max_epu8(bytes, _mm256_set1_epi8(0x1f)),
+                          _mm256_set1_epi8(0x1f)),
+        _mm256_set1_epi8(-1));
+    const auto delimiter =
+        _mm256_or_si256(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('"')),
+                        _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('\\')));
+    const auto stop = static_cast<unsigned>(
+        _mm256_movemask_epi8(_mm256_or_si256(control, delimiter)));
+    const auto valid_bits = count == 32 ? 0xffffffffu : ((1u << count) - 1u);
+    const auto hits = stop & valid_bits;
+    if (hits) {
+      return p + countr_zero(hits);
+    }
+    p += count;
+  }
+  return p;
+}
+#endif
+
+IGUANA_INLINE const char* json_escape_scan_end(const char* p,
+                                               const char* last) noexcept {
+#if IGUANA_DETAIL_AVX2
+  if (last - p >= 32 && __builtin_cpu_supports("avx2")) {
+    p = json_escape_scan_end_avx2(p, last);
+  }
+#endif
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+  while (last - p >= 16) {
+    const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    const auto count = json_utf8_prefix(bytes);
+    if (count == 0) {
+      const auto byte = static_cast<unsigned char>(*p);
+      if (byte < 0x20 || byte == '"' || byte == '\\') {
+        return p;
+      }
+      if (byte < 0x80) {
+        ++p;
+        continue;
+      }
+      const auto next = json_utf8_end(p, last);
+      if (!next) {
+        json_throw_invalid_utf8();
+      }
+      p = next;
+      continue;
+    }
+    const auto control = _mm_cmpeq_epi8(
+        _mm_subs_epu8(bytes, _mm_set1_epi8(0x1f)), _mm_setzero_si128());
+    const auto delimiter =
+        _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8('"')),
+                     _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\')));
+    const auto stop = static_cast<unsigned>(
+        _mm_movemask_epi8(_mm_or_si128(control, delimiter)));
+    const auto valid_bits = count == 16 ? 0xffffu : ((1u << count) - 1u);
+    const auto hits = stop & valid_bits;
+    if (hits) {
+      return p + countr_zero(hits);
+    }
+    p += count;
+  }
+#endif
+  while (p != last) {
+    const auto byte = static_cast<unsigned char>(*p);
+    if (byte < 0x20 || byte == '"' || byte == '\\') {
+      return p;
+    }
+    if (byte < 0x80) {
+      ++p;
+      continue;
+    }
+    const auto next = json_utf8_end(p, last);
+    if (!next) {
+      json_throw_invalid_utf8();
+    }
+    p = next;
+  }
+  return p;
+}
+
+inline IGUANA_NOINLINE void write_json_string_slow(std::string& out,
+                                                   std::string_view text) {
+  const auto* first = text.data();
+  const auto* last = first + text.size();
+  char buffer[512];
+  char* dst = buffer;
+  char* const limit = buffer + sizeof(buffer) - 8;
+  *dst++ = '"';
+  const auto* segment = first;
+  const auto* p = first;
+  for (;;) {
+    p = json_escape_scan_end(p, last);
+    auto length = static_cast<size_t>(p - segment);
+    if (dst + length > limit) {
+      out.append(buffer, static_cast<size_t>(dst - buffer));
+      dst = buffer;
+      if (length > sizeof(buffer) - 64) {
+        out.append(segment, length);
+        length = 0;
+      }
+    }
+    json_copy_bytes(dst, segment, length);
+    dst += length;
+    if (p == last) {
+      break;
+    }
+    const auto byte = static_cast<unsigned char>(*p);
+    *dst++ = '\\';
     switch (byte) {
       case '"':
       case '\\':
-        out.push_back(*p);
+        *dst++ = static_cast<char>(byte);
         break;
       case '\b':
-        out.push_back('b');
+        *dst++ = 'b';
         break;
       case '\f':
-        out.push_back('f');
+        *dst++ = 'f';
         break;
       case '\n':
-        out.push_back('n');
+        *dst++ = 'n';
         break;
       case '\r':
-        out.push_back('r');
+        *dst++ = 'r';
         break;
       case '\t':
-        out.push_back('t');
+        *dst++ = 't';
         break;
       default: {
         constexpr char hex[] = "0123456789abcdef";
-        out.append("u00");
-        out.push_back(hex[byte >> 4]);
-        out.push_back(hex[byte & 0xf]);
+        *dst++ = 'u';
+        *dst++ = '0';
+        *dst++ = '0';
+        *dst++ = hex[byte >> 4];
+        *dst++ = hex[byte & 0xf];
       }
     }
-    first = ++p;
+    segment = ++p;
   }
-  out.append(first, last - first);
+  *dst++ = '"';
+  out.append(buffer, static_cast<size_t>(dst - buffer));
+}
+
+IGUANA_INLINE void write_json_string_plain(std::string& out, const char* first,
+                                           size_t size) {
   out.push_back('"');
+  out.append(first, size);
+  out.push_back('"');
+}
+
+IGUANA_INLINE void write_json_string(std::string& out, std::string_view text) {
+  const auto size = text.size();
+  if (size == 0) {
+    out.append("\"\"", 2);
+    return;
+  }
+  const auto* first = text.data();
+  const auto& hint = json_write_hint_state;
+  if (hint.plain && hint.data == first && hint.size == size) {
+    write_json_string_plain(out, first, size);
+    return;
+  }
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+  if (size <= 16) {
+    const auto address = reinterpret_cast<std::uintptr_t>(first);
+    if ((address & 4095u) <= 4096u - 16u) {
+      const auto bytes =
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(first));
+      const auto valid_bits = (1u << size) - 1u;
+      if (IGUANA_DOM_UNLIKELY(json_special_mask(bytes) & valid_bits)) {
+        if ((_mm_movemask_epi8(bytes) & valid_bits) &&
+            !(json_escape_mask(bytes) & valid_bits)) {
+          write_json_string_utf8(out, text);
+        }
+        else {
+          write_json_string_slow(out, text);
+        }
+        return;
+      }
+      out.push_back('"');
+      out.append(first, size);
+      out.push_back('"');
+      return;
+    }
+  }
+#endif
+  const auto kind = json_string_kind(first, size);
+  if (kind == 2) {
+    write_json_string_utf8(out, text);
+    return;
+  }
+  if (kind == 0) {
+    write_json_string_plain(out, first, size);
+    return;
+  }
+  write_json_string_slow(out, text);
 }
 
 inline void write_json_node(std::string& out, const json_storage& storage,
@@ -187,15 +582,10 @@ inline void write_json_node(std::string& out, const json_storage& storage,
       out.append(node.data ? "true" : "false");
       return;
     case json_kind::integer:
-      out.append(number, std::to_chars(number, number + sizeof(number),
-                                       node.as_integer())
-                                 .ptr -
-                             number);
+      out.append(number, detail::to_chars(number, node.as_integer()) - number);
       return;
     case json_kind::unsigned_integer:
-      out.append(number,
-                 std::to_chars(number, number + sizeof(number), node.data).ptr -
-                     number);
+      out.append(number, detail::to_chars(number, node.data) - number);
       return;
     case json_kind::real:
       if (!std::isfinite(node.as_real())) {
@@ -204,7 +594,7 @@ inline void write_json_node(std::string& out, const json_storage& storage,
       out.append(number, detail::to_chars(number, node.as_real()) - number);
       return;
     case json_kind::string:
-      write_json_string(out, storage.string(node));
+      write_json_string(out, storage.string_with_hint(node));
       return;
     case json_kind::array:
     case json_kind::object:
@@ -224,7 +614,7 @@ inline void write_json_node(std::string& out, const json_storage& storage,
     }
     auto child = storage.child(node, i);
     if (object) {
-      write_json_string(out, storage.key(child));
+      write_json_string(out, storage.key_with_hint(child));
       out.push_back(':');
       if (indent >= 0) {
         out.push_back(' ');
@@ -394,7 +784,7 @@ class json_view {
     else if constexpr (std::is_same_v<value_type, std::string> ||
                        std::is_same_v<value_type, std::string_view>) {
       if (node.kind == kind::string) {
-        return T(storage_->string(node));
+        return T(storage_->string_with_hint(node));
       }
     }
     else if constexpr (std::is_same_v<value_type, std::nullptr_t>) {
@@ -760,7 +1150,8 @@ class json_iteration_value : public Ref {
         throw std::invalid_argument(
             "JSON array elements do not have object keys");
       }
-      return entry.storage_->string(entry.storage_->nodes[entry.key_]);
+      return entry.storage_->string_with_hint(
+          entry.storage_->nodes[entry.key_]);
     }
     else {
       return static_cast<const Ref&>(entry);
@@ -798,7 +1189,7 @@ class json_range {
         return {ref_type(*storage_, child.value, child_depth_), child.key};
       }
       else if constexpr (Object) {
-        return {storage_->key(child),
+        return {storage_->key_with_hint(child),
                 ref_type(*storage_, child.value, child_depth_)};
       }
       else {
