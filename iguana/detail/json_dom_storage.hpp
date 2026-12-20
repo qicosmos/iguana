@@ -499,8 +499,8 @@ IGUANA_INLINE bool json_space(char c) noexcept {
   return byte == ' ' || byte == '\n' || byte == '\r' || byte == '\t';
 }
 
-IGUANA_NOINLINE const char* json_skip_space_slow(const char* first,
-                                                 const char* last) noexcept {
+IGUANA_NOINLINE inline const char* json_skip_space_slow(
+    const char* first, const char* last) noexcept {
 #if defined(__SSE2__) || defined(_M_X64) || \
     (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
   for (; last - first >= 16; first += 16) {
@@ -934,7 +934,7 @@ json_utf8_lookup_block_avx2(__m256i input, __m128i& carry, __m256i& error,
   carry = _mm256_extracti128_si256(input, 1);
 }
 
-__attribute__((target("avx2"))) bool json_utf8_valid_avx2(
+__attribute__((target("avx2"))) inline bool json_utf8_valid_avx2(
     const char* first, const char* last) noexcept {
   const auto t1h = _mm256_broadcastsi128_si256(_mm_load_si128(
       reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1h)));
@@ -968,7 +968,7 @@ __attribute__((target("avx2"))) bool json_utf8_valid_avx2(
   return static_cast<unsigned>(_mm256_movemask_epi8(eq)) == 0xffffffffu;
 }
 
-__attribute__((target("avx2"))) bool json_utf8_copy_valid_avx2(
+__attribute__((target("avx2"))) inline bool json_utf8_copy_valid_avx2(
     char* dest, const char* first, const char* last) noexcept {
   const auto t1h = _mm256_broadcastsi128_si256(_mm_load_si128(
       reinterpret_cast<const __m128i*>(json_utf8_lookup_tables_.b1h)));
